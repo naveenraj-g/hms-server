@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Secrets (keep the template)
+.env
+.env.*
+!.env.example
+
+# Build, test and tool caches
+dist/
+build/
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.cache/
+scratch/
+
+# Logs and local databases
+*.log
+logs/
+*.db
+*.sqlite3
+
+# OS and IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+.claude/settings.local.json
+.claude/settings.json

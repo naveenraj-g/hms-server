@@ -1,0 +1,5 @@
+# Genuine caching settings only (something stored to avoid a re-fetch), same
+# precedence as config.yaml. Nothing is cached yet: a feature that caches adds
+# its own block here with `backend: redis | memory` and a matching field on
+# Settings, and takes its backend from app.core.cache.factory.
+{}

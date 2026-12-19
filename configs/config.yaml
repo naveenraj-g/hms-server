@@ -1,0 +1,94 @@
+# Application behaviour, checked in. Secrets (DB/Redis/IAM URLs) live in .env.
+# Precedence, highest first: real env var > .env > this file > field defaults
+# (app/core/config.py).
+
+app:
+  title: "HMS Server"
+  version: "0.1.0"
+  # Gates /docs, /redoc and /docs/scalar; /openapi.json is always served.
+  docs_enabled: true
+
+cors:
+  # Turn on and list origins when a browser calls this API directly.
+  enabled: false
+  allow_origins: []
+  allow_credentials: false
+  allow_methods: ["*"]
+  allow_headers: ["*"]
+
+auth:
+  # Must match what the IAM signs with.
+  algorithms: [EdDSA, RS256]
+
+database:
+  pool_size: 5
+  max_overflow: 10
+  pool_pre_ping: true
+  pool_recycle: 1800
+
+logging:
+  enabled: true
+  level: INFO
+  # json | console (the console line format)
+  format: console
+  console:
+    enabled: true
+  file:
+    enabled: false
+    # Relative to the working directory. In Docker, mount a volume here.
+    path: ../logs/hms-server
+    levels: [debug, info, warning, error]
+    retention_days: 7
+    format: json
+  # WARNING: logs full request payloads (patient data). Local development only.
+  debug_payloads: false
+  slow_query_ms: 500
+  sql_echo: false
+  uvicorn_access: true
+  redact:
+    - authorization
+    - token
+    - password
+    - secret
+
+redis:
+  # false forces every Redis-backed feature to its in-process fallback.
+  enabled: true
+
+rate_limit:
+  # redis | memory
+  backend: redis
+  read_limit: 200
+  write_limit: 40
+  window_seconds: 60
+
+pagination:
+  default_limit: 50
+  max_limit: 200
+
+routes:
+  # Routers mounted under /api/v1 (see app/routers/__init__.py). Not listed =
+  # not mounted; ["all"] mounts every router.
+  enabled: [files, consultation_note]
+
+fhir:
+  # fhir-server, called directly with the caller's token (not through the gateway).
+  base_url: http://localhost:8001/api/fhir/v1
+  timeout_seconds: 60
+
+agents:
+  # The AI agents (diarization, SOAP, extraction), called with the caller's token.
+  base_url: http://localhost:8018
+  timeout_seconds: 180
+
+filenest:
+  # FILENEST_API_KEY and FILENEST_PROJECT_ID are in .env.
+  base_url: https://api.filenest.io
+  timeout_seconds: 10
+  max_retries: 1
+  upload_token_ttl: 600
+  download_url_ttl: 900
+  # Bytes; must stay below 5 MiB (see FileNestConfig).
+  max_size: 5242879
+  allowed_mime_types: [image/jpeg, image/png, application/pdf]
+  max_files: 5
