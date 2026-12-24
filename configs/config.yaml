@@ -58,8 +58,8 @@ redis:
 rate_limit:
   # redis | memory
   backend: redis
-  read_limit: 200
-  write_limit: 40
+  read_limit: 400
+  write_limit: 80
   window_seconds: 60
 
 pagination:
