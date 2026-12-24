@@ -16,6 +16,10 @@ services:
       REDIS_URL: redis://redis:6379/0
       ROUTES__ENABLED: '["all"]'
       LOGGING__FORMAT: json
+      # The FHIR server is not published; it is reached over the small `fhir-link` network (see below), by its
+      # container name. Never join the FHIR stack's own network (fhir-net): both stacks have services called
+      # `api`, `db` and `redis`, so every name would answer from either stack, at random.
+      FHIR__BASE_URL: ${FHIR_BASE_URL:-http://fhir-server:8000/api/fhir/v1}
     restart: unless-stopped
     depends_on:
       db:
@@ -30,6 +34,7 @@ services:
       retries: 3
     networks:
       - hms-net
+      - fhir-link
 
   db:
     image: postgres:15-alpine
@@ -73,3 +78,8 @@ volumes:
 networks:
   hms-net:
     driver: bridge
+  # A network of its own with exactly two members: this `api` and the FHIR server's `api`. It is created by the
+  # FHIR server stack (its docker-compose.prod.yml), which must be up first.
+  fhir-link:
+    external: true
+    name: fhir-link
