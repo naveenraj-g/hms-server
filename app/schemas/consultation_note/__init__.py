@@ -106,6 +106,14 @@ class ServiceRequestData(ItemText):
     intent: Short | None = None
     priority: Short | None = None
     category: Short | None = None
+    # The SNOMED code of the category the doctor picked from the terminology search
+    # (the system is fixed by the server, never sent by the browser).
+    category_code: Short | None = None
+    # The LOINC code of the test or scan the doctor picked from the clinic's list (the system is fixed by the
+    # server, never sent by the browser). `display` stays the name.
+    display_code: Short | None = None
+    # LOINC's own name for that code: it goes on the coding's `display`, while `display` (the everyday name) is the order's text.
+    display_official: Short | None = None
     reason: Short | None = None
     patient_instruction: Long | None = None
 

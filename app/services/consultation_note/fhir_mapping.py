@@ -181,6 +181,33 @@ def medication_request(key: str, data: dict, ctx: Context) -> dict:
     )
 
 
+_SNOMED = "http://snomed.info/sct"
+_LOINC = "http://loinc.org"
+
+
+def _sr_category(data: dict) -> list[dict] | None:
+    """The order's category: the picked SNOMED code with its name, else the text alone."""
+    text, code = data.get("category"), data.get("category_code")
+    if code:
+        concept: dict = {"coding": [{"system": _SNOMED, "code": code}]}
+        if text:
+            concept["coding"][0]["display"] = text
+            concept["text"] = text
+        return [concept]
+    return [{"text": text}] if text else None
+
+
+def _sr_code(data: dict) -> dict:
+    """What is ordered: the picked LOINC code (with LOINC's own name as the coding's display) and the everyday name as text."""
+    text, code = data["display"], data.get("display_code")
+    if code:
+        coding: dict = {"system": _LOINC, "code": code}
+        if data.get("display_official"):
+            coding["display"] = data["display_official"]
+        return {"coding": [coding], "text": text}
+    return {"text": text}
+
+
 def service_request(key: str, data: dict, ctx: Context) -> dict:
     return _compact(
         {
@@ -189,8 +216,8 @@ def service_request(key: str, data: dict, ctx: Context) -> dict:
             "status": _code(data.get("status"), _SR_STATUS, "active"),
             "intent": _code(data.get("intent"), _INTENT, "order"),
             "priority": _code(data.get("priority"), _PRIORITY, None),
-            "category": [{"text": data["category"]}] if data.get("category") else None,
-            "code": {"text": data["display"]},
+            "category": _sr_category(data),
+            "code": _sr_code(data),
             "subject": ref("Patient", ctx.patient_id),
             "encounter": ref("Encounter", ctx.encounter_id),
             "authoredOn": ctx.now,
