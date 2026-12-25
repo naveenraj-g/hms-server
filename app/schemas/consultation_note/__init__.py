@@ -1,14 +1,14 @@
 """Request and response models of the consultation note.
 
-Everything the doctor sees is plain text for now (no codes); a later version adds
-code and system next to `display` without changing the shape.
+Everything the doctor sees is plain text; a test or a medicine picked from the clinic's list also carries
+its code (`display_code`, plus `display_system` for a medicine) next to `display`.
 """
 
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.models.consultation_note import (
     AiRunKind,
@@ -89,7 +89,20 @@ class ObservationData(ItemText):
     interpretation: Short | None = None
 
 
+# The code systems a medicine's code may come from (the clinic's medicine list uses RxNorm and SNOMED CT). The browser
+# names the system, but only one of these is accepted, so a made-up system never reaches the FHIR server.
+MEDICATION_CODE_SYSTEMS = (
+    "http://www.nlm.nih.gov/research/umls/rxnorm",
+    "http://snomed.info/sct",
+)
+
+
 class MedicationRequestData(ItemText):
+    # The code of the medicine the doctor picked from the clinic's list, and the code system it is in. `display` stays
+    # the name (the text of the medicine); `display_official` is the code system's own wording for it (coding.display).
+    display_code: Short | None = None
+    display_system: Short | None = None
+    display_official: Short | None = None
     dose: Short | None = None
     frequency: Short | None = None
     duration: Short | None = None
@@ -99,6 +112,14 @@ class MedicationRequestData(ItemText):
     priority: Short | None = None
     reason: Short | None = None
     patient_instruction: Long | None = None
+
+    @model_validator(mode="after")
+    def _code_and_system_go_together(self):
+        if bool(self.display_code) != bool(self.display_system):
+            raise ValueError("display_code and display_system must be given together")
+        if self.display_system and self.display_system not in MEDICATION_CODE_SYSTEMS:
+            raise ValueError("display_system is not a code system accepted for medicines")
+        return self
 
 
 class ServiceRequestData(ItemText):

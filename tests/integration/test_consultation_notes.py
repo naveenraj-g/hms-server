@@ -779,6 +779,54 @@ async def fill(client, note_id, *, soap=None):
     return keys
 
 
+async def test_a_picked_medicine_carries_its_code_into_fhir(client, claims, repo, fhir):
+    note = await start(client)
+    nid = note["note_id"]
+    coded = {
+        "display": "Pantoprazole 40 mg tablet (delayed release)",
+        "display_code": "314200",
+        "display_system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+        "display_official": "pantoprazole 40 MG Delayed Release Oral Tablet",
+        "dose": "1 tablet",
+    }
+    for data in (coded, {"display": "Some herbal syrup"}):
+        added = await client.post(
+            f"{BASE}/{nid}/items", headers=AUTH, json={"kind": "medication_request", "data": data}
+        )
+        assert added.status_code == 200, added.text
+    assert (await accept(client, nid, idempotency_key="medicine-code-1")).status_code == 200
+    made = {m["medicationCodeableConcept"]["text"]: m["medicationCodeableConcept"] for m in fhir.made("MedicationRequest")}
+    assert made["Pantoprazole 40 mg tablet (delayed release)"] == {
+        "coding": [
+            {
+                "system": "http://www.nlm.nih.gov/research/umls/rxnorm",
+                "code": "314200",
+                "display": "pantoprazole 40 MG Delayed Release Oral Tablet",
+            }
+        ],
+        "text": "Pantoprazole 40 mg tablet (delayed release)",
+    }
+    assert made["Some herbal syrup"] == {"text": "Some herbal syrup"}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"display_code": "314200", "display_system": "https://made-up.example/medicines"},
+        {"display_code": "314200"},
+        {"display_system": "http://snomed.info/sct"},
+    ],
+)
+async def test_a_medicine_code_needs_a_known_code_system(client, claims, repo, fhir, extra):
+    note = await start(client)
+    response = await client.post(
+        f"{BASE}/{note['note_id']}/items",
+        headers=AUTH,
+        json={"kind": "medication_request", "data": {"display": "Pantoprazole", **extra}},
+    )
+    assert response.status_code == 422, response.text
+
+
 async def accept(client, note_id, **body):
     return await client.post(f"{BASE}/{note_id}/accept", headers=AUTH, json=body)
 

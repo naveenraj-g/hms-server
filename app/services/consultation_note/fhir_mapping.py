@@ -154,6 +154,18 @@ def dosage_text(data: dict) -> str:
     )
 
 
+def _med_code(data: dict) -> dict:
+    """What is prescribed: the picked code (RxNorm or SNOMED CT, with that system's own name as the coding's display) and the
+    clinic's name as text; the text alone when the doctor typed the medicine."""
+    text, code, system = data["display"], data.get("display_code"), data.get("display_system")
+    if code and system:
+        coding: dict = {"system": system, "code": code}
+        if data.get("display_official"):
+            coding["display"] = data["display_official"]
+        return {"coding": [coding], "text": text}
+    return {"text": text}
+
+
 def medication_request(key: str, data: dict, ctx: Context) -> dict:
     dosage = _compact(
         {
@@ -169,7 +181,7 @@ def medication_request(key: str, data: dict, ctx: Context) -> dict:
             "status": _code(data.get("status"), _MED_STATUS, "active"),
             "intent": _code(data.get("intent"), _INTENT, "order"),
             "priority": _code(data.get("priority"), _PRIORITY, None),
-            "medicationCodeableConcept": {"text": data["display"]},
+            "medicationCodeableConcept": _med_code(data),
             "subject": ref("Patient", ctx.patient_id),
             "encounter": ref("Encounter", ctx.encounter_id),
             "authoredOn": ctx.now,
