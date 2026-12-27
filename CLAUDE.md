@@ -76,6 +76,14 @@ tables), and the accepted record (a FHIR Composition plus Condition, Observation
 ServiceRequest and MedicationRequest, written only by the accept step).
 Nothing in FHIR is ever a draft.
 
+A medication item carries its dosage as numbers (`MedicationRequestData`: `dose_value`, `dose_unit`, `frequency_count`,
+`period_value`, `period_unit` h|d|wk|mo, `duration_value`, `duration_unit` d|wk|mo, `as_needed`, `when` (comma-separated HL7 EventTiming codes: MORN, AFT, EVE, NIGHT, WAKE, HS, ACM/PCM/CM, ACD/PCD/CD, ACV/PCV/CV, AC/PC/C; written as `timing.repeat.when`), `route` + `route_code`
+(SNOMED CT), `quantity`, `course_of_therapy`, `priority`, `reason`) and the old free-text `dose`, `frequency`, `duration`,
+`route`, used only when the numbers are absent (older notes, the AI's suggestions). `fhir_mapping.medication_request` writes
+`dosageInstruction[0]` (`text` built from the numbers, `timing.repeat` with `boundsDuration`, `doseAndRate.doseQuantity`,
+`route`, `asNeededBoolean`), `dispenseRequest` (`quantity`, `expectedSupplyDuration`), `courseOfTherapyType`, `category`
+outpatient and `substitution.allowedBoolean` false. The validator refuses a non-numeric or non-positive number and an unknown unit.
+
 - Tables: `consultation_notes` (one per appointment; owns the SOAP draft as JSON and
   `draft_version` for optimistic locking), `consultation_note_items` (one row per
   condition/observation/medication/order; `review_state` suggested | confirmed | rejected;

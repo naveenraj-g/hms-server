@@ -31,6 +31,7 @@ _INTENT = {
     "option",
 }
 _PRIORITY = {"routine", "urgent", "asap", "stat"}
+_COURSES = {"continuous", "acute", "seasonal"}
 _NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 
 # The section each kind is listed under in the Composition.
@@ -145,11 +146,102 @@ def observation(key: str, data: dict, ctx: Context) -> dict:
     )
 
 
+_UCUM = "http://unitsofmeasure.org"
+_PERIOD_WORD = {"h": "hour", "d": "day", "wk": "week", "mo": "month"}
+_DURATION_WORD = {"d": "day", "wk": "week", "mo": "month"}
+_SNOMED_ROUTE = "http://snomed.info/sct"
+# Dose units that are UCUM units; anything else (tablet, capsule, drop ...) is kept as the unit's text.
+_UCUM_DOSE_UNITS = {"ml": "mL", "mg": "mg", "g": "g"}
+# EventTiming (Timing.repeat.when) in words, for the dosage sentence.
+_WHEN_WORD = {
+    "MORN": "in the morning",
+    "AFT": "in the afternoon",
+    "EVE": "in the evening",
+    "NIGHT": "at night",
+    "WAKE": "on waking",
+    "HS": "at bedtime",
+    "ACM": "before breakfast",
+    "PCM": "after breakfast",
+    "CM": "with breakfast",
+    "ACD": "before lunch",
+    "PCD": "after lunch",
+    "CD": "with lunch",
+    "ACV": "before dinner",
+    "PCV": "after dinner",
+    "CV": "with dinner",
+    "AC": "before food",
+    "PC": "after food",
+    "C": "with food",
+}
+_COURSE_SYSTEM = (
+    "http://terminology.hl7.org/CodeSystem/medicationrequest-course-of-therapy"
+)
+_CATEGORY_SYSTEM = "http://terminology.hl7.org/CodeSystem/medicationrequest-category"
+_DOSE_RATE_SYSTEM = "http://terminology.hl7.org/CodeSystem/dose-rate-type"
+
+
+def _number(value: str | None) -> int | float | None:
+    """A positive number typed as text, as an int when it is whole."""
+    if not value:
+        return None
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    if number <= 0:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def _when(data: dict) -> list[str]:
+    """The EventTiming codes the doctor chose (stored comma-separated), in order, known codes only."""
+    return [c for c in (data.get("when") or "").split(",") if c in _WHEN_WORD]
+
+
+def _times(count: int, period: int, unit: str) -> str:
+    word = _PERIOD_WORD[unit]
+    how_many = f"{count} time" if count == 1 else f"{count} times"
+    return (
+        f"{how_many} a {word}" if period == 1 else f"{how_many} every {period} {word}s"
+    )
+
+
 def dosage_text(data: dict) -> str:
-    duration = f"for {data['duration']}" if data.get("duration") else None
+    """The dosage as one readable sentence. Built from the numbers when the doctor gave them; older notes and the AI's
+    suggestions have only the free text, which is used as written."""
+    dose_value, dose_unit = _number(data.get("dose_value")), data.get("dose_unit")
+    count = _number(data.get("frequency_count"))
+    period = _number(data.get("period_value")) or 1
+    period_unit = data.get("period_unit")
+    length, length_unit = _number(data.get("duration_value")), data.get("duration_unit")
+
+    dose = (
+        " ".join(str(p) for p in (dose_value, dose_unit) if p)
+        if dose_value
+        else data.get("dose")
+    )
+    frequency = (
+        _times(int(count), int(period), period_unit)
+        if count and period_unit in _PERIOD_WORD
+        else data.get("frequency")
+    )
+    if length and length_unit in _DURATION_WORD:
+        word = _DURATION_WORD[length_unit]
+        duration = f"for {length} {word}" + ("" if length == 1 else "s")
+    elif data.get("duration"):
+        duration = f"for {data['duration']}"
+    else:
+        duration = None
     return " ".join(
         p
-        for p in (data.get("dose"), data.get("route"), data.get("frequency"), duration)
+        for p in (
+            dose,
+            data.get("route"),
+            frequency,
+            ", ".join(_WHEN_WORD[c] for c in _when(data)) or None,
+            duration,
+            "as needed" if data.get("as_needed") == "true" else None,
+        )
         if p
     )
 
@@ -157,7 +249,11 @@ def dosage_text(data: dict) -> str:
 def _med_code(data: dict) -> dict:
     """What is prescribed: the picked code (RxNorm or SNOMED CT, with that system's own name as the coding's display) and the
     clinic's name as text; the text alone when the doctor typed the medicine."""
-    text, code, system = data["display"], data.get("display_code"), data.get("display_system")
+    text, code, system = (
+        data["display"],
+        data.get("display_code"),
+        data.get("display_system"),
+    )
     if code and system:
         coding: dict = {"system": system, "code": code}
         if data.get("display_official"):
@@ -166,20 +262,104 @@ def _med_code(data: dict) -> dict:
     return {"text": text}
 
 
+def _duration(value: float, unit: str) -> dict:
+    word = _DURATION_WORD[unit]
+    return {
+        "value": value,
+        "unit": word + ("" if value == 1 else "s"),
+        "system": _UCUM,
+        "code": unit,
+    }
+
+
+def _timing(data: dict) -> dict | None:
+    """How often and for how long, as FHIR Timing.repeat: `frequency` times per `period` `periodUnit`, for `boundsDuration`."""
+    count = _number(data.get("frequency_count"))
+    unit = data.get("period_unit")
+    length, length_unit = _number(data.get("duration_value")), data.get("duration_unit")
+    repeat: dict = {}
+    if count and unit in _PERIOD_WORD:
+        repeat.update(
+            {
+                "frequency": int(count),
+                "period": int(_number(data.get("period_value")) or 1),
+                "periodUnit": unit,
+            }
+        )
+    if length and length_unit in _DURATION_WORD:
+        repeat["boundsDuration"] = _duration(length, length_unit)
+    if when := _when(data):
+        repeat["when"] = when
+    return {"repeat": repeat} if repeat else None
+
+
+def _dose_and_rate(data: dict) -> list[dict] | None:
+    value, unit = _number(data.get("dose_value")), data.get("dose_unit")
+    if not value:
+        return None
+    quantity: dict = {"value": value}
+    if unit:
+        quantity["unit"] = unit
+        if unit in _UCUM_DOSE_UNITS:
+            quantity.update({"system": _UCUM, "code": _UCUM_DOSE_UNITS[unit]})
+    return [{"type": _concept(_DOSE_RATE_SYSTEM, "ordered"), "doseQuantity": quantity}]
+
+
+def _route(data: dict) -> dict | None:
+    if not data.get("route"):
+        return None
+    if data.get("route_code"):
+        return {
+            "coding": [
+                {
+                    "system": _SNOMED_ROUTE,
+                    "code": data["route_code"],
+                    "display": data["route"],
+                }
+            ],
+            "text": data["route"],
+        }
+    return {"text": data["route"]}
+
+
+def _dispense_request(data: dict) -> dict | None:
+    """The total to give (worked out by the doctor's form from dose x times x days, or typed) and how long it lasts."""
+    quantity = _number(data.get("quantity"))
+    length, length_unit = _number(data.get("duration_value")), data.get("duration_unit")
+    request: dict = {}
+    if quantity:
+        unit = data.get("dose_unit")
+        amount: dict = {"value": quantity}
+        if unit:
+            amount["unit"] = unit
+            if unit in _UCUM_DOSE_UNITS:
+                amount.update({"system": _UCUM, "code": _UCUM_DOSE_UNITS[unit]})
+        request["quantity"] = amount
+    if length and length_unit in _DURATION_WORD:
+        request["expectedSupplyDuration"] = _duration(length, length_unit)
+    return request or None
+
+
 def medication_request(key: str, data: dict, ctx: Context) -> dict:
     dosage = _compact(
         {
             "text": dosage_text(data),
-            "route": {"text": data["route"]} if data.get("route") else None,
+            "timing": _timing(data),
+            "asNeededBoolean": True if data.get("as_needed") == "true" else None,
+            "route": _route(data),
+            "doseAndRate": _dose_and_rate(data),
             "patientInstruction": data.get("patient_instruction"),
         }
     )
+    course = _code(data.get("course_of_therapy"), _COURSES, None)
     return _compact(
         {
             "resourceType": "MedicationRequest",
             "identifier": _identifier(key),
             "status": _code(data.get("status"), _MED_STATUS, "active"),
             "intent": _code(data.get("intent"), _INTENT, "order"),
+            # This is the outpatient consultation: the prescription is for the clinic's pharmacy, taken at home.
+            "category": [_concept(_CATEGORY_SYSTEM, "outpatient")],
             "priority": _code(data.get("priority"), _PRIORITY, None),
             "medicationCodeableConcept": _med_code(data),
             "subject": ref("Patient", ctx.patient_id),
@@ -187,7 +367,11 @@ def medication_request(key: str, data: dict, ctx: Context) -> dict:
             "authoredOn": ctx.now,
             "requester": ref("Practitioner", ctx.practitioner_id),
             "reasonCode": [{"text": data["reason"]}] if data.get("reason") else None,
+            "courseOfTherapyType": _concept(_COURSE_SYSTEM, course) if course else None,
             "dosageInstruction": [dosage] if dosage else None,
+            "dispenseRequest": _dispense_request(data),
+            # The pharmacy gives what was prescribed; a different brand needs a new prescription.
+            "substitution": {"allowedBoolean": False},
             "note": _notes(data),
         }
     )
@@ -266,7 +450,9 @@ _CLEARABLE = {
     NoteItemKind.medication_request: (
         "priority",
         "reasonCode",
+        "courseOfTherapyType",
         "dosageInstruction",
+        "dispenseRequest",
         "note",
     ),
     NoteItemKind.service_request: (

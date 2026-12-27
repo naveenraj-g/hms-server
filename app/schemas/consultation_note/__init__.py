@@ -4,6 +4,7 @@ Everything the doctor sees is plain text; a test or a medicine picked from the c
 its code (`display_code`, plus `display_system` for a medicine) next to `display`.
 """
 
+import re
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -97,16 +98,62 @@ MEDICATION_CODE_SYSTEMS = (
 )
 
 
+# HL7 UnitsOfTime (a required binding: UCUM codes) as the dosage uses them: how often is counted per hour, day, week or month,
+# a course lasts days, weeks or months. Course of therapy is HL7's medicationrequest-course-of-therapy.
+PERIOD_UNITS = ("h", "d", "wk", "mo")
+DURATION_UNITS = ("d", "wk", "mo")
+COURSES_OF_THERAPY = ("continuous", "acute", "seasonal")
+# HL7 EventTiming (Timing.repeat.when, a required binding): the time of day and the relation to meals. M = breakfast,
+# D = lunch, V = dinner; AC before, PC after, C with; the bare AC, PC and C mean "any meal".
+WHEN_CODES = (
+    "MORN",
+    "AFT",
+    "EVE",
+    "NIGHT",
+    "WAKE",
+    "HS",
+    "ACM",
+    "PCM",
+    "CM",
+    "ACD",
+    "PCD",
+    "CD",
+    "ACV",
+    "PCV",
+    "CV",
+    "AC",
+    "PC",
+    "C",
+)
+_POSITIVE_NUMBER = re.compile(r"^\d{1,6}(\.\d{1,3})?$")
+
+
 class MedicationRequestData(ItemText):
     # The code of the medicine the doctor picked from the clinic's list, and the code system it is in. `display` stays
     # the name (the text of the medicine); `display_official` is the code system's own wording for it (coding.display).
     display_code: Short | None = None
     display_system: Short | None = None
     display_official: Short | None = None
+    # The dosage as the doctor wrote it, free text. Older notes and the AI's suggestions carry only these; the structured
+    # fields below win when they are given.
     dose: Short | None = None
     frequency: Short | None = None
     duration: Short | None = None
     route: Short | None = None
+    # The dosage as numbers (FHIR Dosage): the amount per time, how many times per period, for how long, and the total to give.
+    dose_value: Short | None = None
+    dose_unit: Short | None = None
+    frequency_count: Short | None = None
+    period_value: Short | None = None
+    period_unit: Short | None = None
+    duration_value: Short | None = None
+    duration_unit: Short | None = None
+    as_needed: Short | None = None
+    # Comma-separated EventTiming codes (WHEN_CODES): "MORN,PCV" is the morning and after dinner.
+    when: Short | None = None
+    route_code: Short | None = None
+    quantity: Short | None = None
+    course_of_therapy: Short | None = None
     status: Short | None = None
     intent: Short | None = None
     priority: Short | None = None
@@ -114,11 +161,49 @@ class MedicationRequestData(ItemText):
     patient_instruction: Long | None = None
 
     @model_validator(mode="after")
+    def _dosage_is_well_formed(self):
+        for name in (
+            "dose_value",
+            "frequency_count",
+            "period_value",
+            "duration_value",
+            "quantity",
+        ):
+            value = getattr(self, name)
+            if value and not (_POSITIVE_NUMBER.match(value) and float(value) > 0):
+                raise ValueError(f"{name} must be a number above zero")
+        for name in ("frequency_count", "period_value"):
+            value = getattr(self, name)
+            if value and not value.isdigit():
+                raise ValueError(f"{name} must be a whole number")
+        if self.period_unit and self.period_unit not in PERIOD_UNITS:
+            raise ValueError("period_unit is not an accepted unit of time")
+        if self.duration_unit and self.duration_unit not in DURATION_UNITS:
+            raise ValueError("duration_unit is not an accepted unit of time")
+        if self.frequency_count and not self.period_unit:
+            raise ValueError("period_unit is needed with frequency_count")
+        if self.duration_value and not self.duration_unit:
+            raise ValueError("duration_unit is needed with duration_value")
+        if self.when:
+            codes = self.when.split(",")
+            if len(set(codes)) != len(codes) or any(
+                code not in WHEN_CODES for code in codes
+            ):
+                raise ValueError("when has a code that is not an accepted event timing")
+        if self.route_code and not self.route_code.isdigit():
+            raise ValueError("route_code must be a SNOMED CT code")
+        if self.course_of_therapy and self.course_of_therapy not in COURSES_OF_THERAPY:
+            raise ValueError("course_of_therapy is not an accepted code")
+        return self
+
+    @model_validator(mode="after")
     def _code_and_system_go_together(self):
         if bool(self.display_code) != bool(self.display_system):
             raise ValueError("display_code and display_system must be given together")
         if self.display_system and self.display_system not in MEDICATION_CODE_SYSTEMS:
-            raise ValueError("display_system is not a code system accepted for medicines")
+            raise ValueError(
+                "display_system is not a code system accepted for medicines"
+            )
         return self
 
 

@@ -224,7 +224,16 @@ class FakeRepository:
         return [r for r in self.runs if r.note_pk == note_pk]
 
     async def add_transcript(
-        self, *, tenant_id, actor_id, note_pk, source, language, turns, raw_text, file_id
+        self,
+        *,
+        tenant_id,
+        actor_id,
+        note_pk,
+        source,
+        language,
+        turns,
+        raw_text,
+        file_id,
     ):
         row = SimpleNamespace(
             id=next(self._pk),
@@ -791,11 +800,18 @@ async def test_a_picked_medicine_carries_its_code_into_fhir(client, claims, repo
     }
     for data in (coded, {"display": "Some herbal syrup"}):
         added = await client.post(
-            f"{BASE}/{nid}/items", headers=AUTH, json={"kind": "medication_request", "data": data}
+            f"{BASE}/{nid}/items",
+            headers=AUTH,
+            json={"kind": "medication_request", "data": data},
         )
         assert added.status_code == 200, added.text
-    assert (await accept(client, nid, idempotency_key="medicine-code-1")).status_code == 200
-    made = {m["medicationCodeableConcept"]["text"]: m["medicationCodeableConcept"] for m in fhir.made("MedicationRequest")}
+    assert (
+        await accept(client, nid, idempotency_key="medicine-code-1")
+    ).status_code == 200
+    made = {
+        m["medicationCodeableConcept"]["text"]: m["medicationCodeableConcept"]
+        for m in fhir.made("MedicationRequest")
+    }
     assert made["Pantoprazole 40 mg tablet (delayed release)"] == {
         "coding": [
             {
@@ -812,17 +828,113 @@ async def test_a_picked_medicine_carries_its_code_into_fhir(client, claims, repo
 @pytest.mark.parametrize(
     "extra",
     [
-        {"display_code": "314200", "display_system": "https://made-up.example/medicines"},
+        {
+            "display_code": "314200",
+            "display_system": "https://made-up.example/medicines",
+        },
         {"display_code": "314200"},
         {"display_system": "http://snomed.info/sct"},
     ],
 )
-async def test_a_medicine_code_needs_a_known_code_system(client, claims, repo, fhir, extra):
+async def test_a_medicine_code_needs_a_known_code_system(
+    client, claims, repo, fhir, extra
+):
     note = await start(client)
     response = await client.post(
         f"{BASE}/{note['note_id']}/items",
         headers=AUTH,
-        json={"kind": "medication_request", "data": {"display": "Pantoprazole", **extra}},
+        json={
+            "kind": "medication_request",
+            "data": {"display": "Pantoprazole", **extra},
+        },
+    )
+    assert response.status_code == 422, response.text
+
+
+async def test_a_structured_dosage_becomes_fhir_timing_dose_and_quantity(
+    client, claims, repo, fhir
+):
+    note = await start(client)
+    nid = note["note_id"]
+    data = {
+        "display": "Paracetamol 500 mg tablet",
+        "dose_value": "1",
+        "dose_unit": "tablet",
+        "frequency_count": "3",
+        "period_value": "1",
+        "period_unit": "d",
+        "duration_value": "3",
+        "duration_unit": "d",
+        "route": "Oral route",
+        "route_code": "26643006",
+        "when": "PCM,PCV",
+        "quantity": "9",
+        "priority": "routine",
+        "course_of_therapy": "acute",
+        "patient_instruction": "After food",
+    }
+    added = await client.post(
+        f"{BASE}/{nid}/items",
+        headers=AUTH,
+        json={"kind": "medication_request", "data": data},
+    )
+    assert added.status_code == 200, added.text
+    assert (await accept(client, nid, idempotency_key="dosage-1")).status_code == 200
+    (request,) = fhir.made("MedicationRequest")
+    (dosage,) = request["dosageInstruction"]
+    assert (
+        dosage["text"]
+        == "1 tablet Oral route 3 times a day after breakfast, after dinner for 3 days"
+    )
+    assert dosage["timing"]["repeat"] == {
+        "frequency": 3,
+        "period": 1,
+        "periodUnit": "d",
+        "when": ["PCM", "PCV"],
+        "boundsDuration": {
+            "value": 3,
+            "unit": "days",
+            "system": "http://unitsofmeasure.org",
+            "code": "d",
+        },
+    }
+    assert dosage["doseAndRate"][0]["doseQuantity"] == {"value": 1, "unit": "tablet"}
+    assert dosage["route"]["coding"][0] == {
+        "system": "http://snomed.info/sct",
+        "code": "26643006",
+        "display": "Oral route",
+    }
+    assert dosage["patientInstruction"] == "After food"
+    assert request["dispenseRequest"]["quantity"] == {"value": 9, "unit": "tablet"}
+    assert request["courseOfTherapyType"]["coding"][0]["code"] == "acute"
+    assert request["category"][0]["coding"][0]["code"] == "outpatient"
+    assert request["substitution"] == {"allowedBoolean": False}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"frequency_count": "3"},
+        {"frequency_count": "0", "period_unit": "d"},
+        {"duration_value": "3"},
+        {"duration_value": "3", "duration_unit": "years"},
+        {"period_unit": "fortnight"},
+        {"dose_value": "lots"},
+        {"route_code": "oral"},
+        {"course_of_therapy": "forever"},
+        {"when": "TEATIME"},
+        {"when": "MORN,MORN"},
+    ],
+)
+async def test_a_badly_formed_dosage_is_refused(client, claims, repo, fhir, extra):
+    note = await start(client)
+    response = await client.post(
+        f"{BASE}/{note['note_id']}/items",
+        headers=AUTH,
+        json={
+            "kind": "medication_request",
+            "data": {"display": "Pantoprazole", **extra},
+        },
     )
     assert response.status_code == 422, response.text
 
