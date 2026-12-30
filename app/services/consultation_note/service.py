@@ -112,6 +112,8 @@ class ConsultationNoteService:
     # -- notes -----------------------------------------------------------------
 
     async def create_note(self, actor: AuthUser, request: CreateNoteRequest) -> NoteOut:
+        if request.appointment_id is None:
+            await self._check_stay(actor, request)
         note, _ = await self.repository.create_note(
             tenant_id=actor.org_id,
             actor_id=actor.sub,
@@ -124,12 +126,11 @@ class ConsultationNoteService:
         )
         if note.owner_user_id != actor.sub:
             raise ResourceConflictError(
-                "Another doctor already started a note for this appointment"
+                "Another doctor already started a note for this "
+                + ("appointment" if request.appointment_id else "inpatient stay")
             )
         if note.patient_id != request.patient_id:
-            raise ResourceConflictError(
-                "This appointment's note belongs to a different patient"
-            )
+            raise ResourceConflictError("This note belongs to a different patient")
         return await self._out(note)
 
     async def get_note(self, actor: AuthUser, note_id: int) -> NoteOut:
@@ -144,6 +145,33 @@ class ConsultationNoteService:
         if note is None or note.owner_user_id != actor.sub:
             raise NotFoundError("Consultation note not found")
         return await self._out(note)
+
+    async def get_note_by_stay(self, actor: AuthUser, encounter_id: str) -> NoteOut:
+        note = await self.repository.get_note_by_stay(actor.org_id, encounter_id)
+        if note is None or note.owner_user_id != actor.sub:
+            raise NotFoundError("Consultation note not found")
+        return await self._out(note)
+
+    async def _check_stay(self, actor: AuthUser, request: CreateNoteRequest) -> None:
+        """A note for an inpatient stay: the Encounter must be an inpatient one (class
+        IMP), in progress, for this patient, and this doctor must be on it. The ids come
+        from the browser, so they are checked against the record."""
+        encounter = await self.fhir.read(actor, "Encounter", str(request.encounter_id))
+        if (encounter.get("class") or {}).get("code") != "IMP":
+            raise BusinessRuleViolationError("This is not an inpatient stay")
+        if (encounter.get("subject") or {}).get("reference") != (
+            f"Patient/{request.patient_id}"
+        ):
+            raise BusinessRuleViolationError("The stay belongs to a different patient")
+        if encounter.get("status") != "in-progress":
+            raise BusinessRuleViolationError("The patient is not in the hospital now")
+        practitioner_id = await self._practitioner_id(actor)
+        doctors = {
+            (p.get("individual") or {}).get("reference")
+            for p in encounter.get("participant") or []
+        }
+        if f"Practitioner/{practitioner_id}" not in doctors:
+            raise BusinessRuleViolationError("This is not your patient")
 
     async def save_draft(
         self, actor: AuthUser, note_id: int, request: SaveDraftRequest
@@ -438,9 +466,12 @@ class ConsultationNoteService:
             note.note_id,
             version_no,
         )
-        await self._finish_encounter(actor, encounter_id, now)
-        if version_no == 1:
-            await self._fulfil_appointment(actor, note.appointment_id, now)
+        if note.appointment_id is not None:
+            # An outpatient visit ends with its note. An inpatient stay goes on: its
+            # Encounter is finished at discharge, not here, and there is no appointment.
+            await self._finish_encounter(actor, encounter_id, now)
+            if version_no == 1:
+                await self._fulfil_appointment(actor, note.appointment_id, now)
 
         version = await self.repository.add_version(
             tenant_id=actor.org_id,
@@ -549,6 +580,8 @@ class ConsultationNoteService:
     ) -> str:
         if note.encounter_id:
             return note.encounter_id
+        if note.appointment_id is None:
+            raise BusinessRuleViolationError("This note has no inpatient stay")
         encounter = await self.fhir.create(
             actor,
             fm.new_encounter(

@@ -55,18 +55,32 @@ class ConsultationNoteRepository:
                 )
             )
 
+    async def get_note_by_stay(
+        self, tenant_id: str, encounter_id: str
+    ) -> ConsultationNote | None:
+        """The note of an inpatient stay (a note with no appointment)."""
+        async with self.session_factory() as session:
+            return await session.scalar(
+                select(ConsultationNote).where(
+                    ConsultationNote.tenant_id == tenant_id,
+                    ConsultationNote.appointment_id.is_(None),
+                    ConsultationNote.encounter_id == encounter_id,
+                )
+            )
+
     async def create_note(
         self,
         *,
         tenant_id: str,
         actor_id: str,
-        appointment_id: str,
+        appointment_id: str | None,
         patient_id: str,
         encounter_id: str | None,
         status: NoteStatus,
     ) -> tuple[ConsultationNote, bool]:
-        """Returns (note, created). A second create for the same appointment returns
-        the first one (the unique index decides, so two requests cannot both win)."""
+        """Returns (note, created). A second create for the same appointment (or, with no
+        appointment, the same inpatient stay) returns the first one (the unique index
+        decides, so two requests cannot both win)."""
         async with self.session_factory() as session:
             note = ConsultationNote(
                 tenant_id=tenant_id,
@@ -82,10 +96,17 @@ class ConsultationNoteRepository:
                 await session.commit()
             except IntegrityError:
                 await session.rollback()
+                same = (
+                    ConsultationNote.appointment_id == appointment_id
+                    if appointment_id is not None
+                    else (
+                        ConsultationNote.appointment_id.is_(None)
+                        & (ConsultationNote.encounter_id == encounter_id)
+                    )
+                )
                 existing = await session.scalar(
                     select(ConsultationNote).where(
-                        ConsultationNote.tenant_id == tenant_id,
-                        ConsultationNote.appointment_id == appointment_id,
+                        ConsultationNote.tenant_id == tenant_id, same
                     )
                 )
                 if existing is None:

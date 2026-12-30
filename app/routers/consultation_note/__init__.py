@@ -71,6 +71,22 @@ async def get_note_by_appointment(
 
 
 @router.get(
+    "/by-stay/{encounter_id}",
+    operation_id="get_consultation_note_by_stay",
+    summary="Find the note of an inpatient stay",
+    response_model=NoteOut,
+    responses=_NOT_FOUND,
+)
+async def get_note_by_stay(
+    encounter_id: str = Path(min_length=1, max_length=64),
+    actor: AuthUser = Depends(require_permission("consultation_note", "read")),
+    service: ConsultationNoteService = Depends(get_consultation_note_service),
+):
+    logger.info("route.get_consultation_note_by_stay")
+    return await service.get_note_by_stay(actor, encounter_id)
+
+
+@router.get(
     "/{note_id}",
     operation_id="get_consultation_note",
     summary="Get a consultation note",

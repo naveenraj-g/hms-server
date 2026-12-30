@@ -71,10 +71,27 @@ class FakeRepository:
             None,
         )
 
+    async def get_note_by_stay(self, tenant_id, encounter_id):
+        return next(
+            (
+                n
+                for n in self.notes
+                if n.tenant_id == tenant_id
+                and n.appointment_id is None
+                and n.encounter_id == encounter_id
+            ),
+            None,
+        )
+
     async def create_note(
         self, *, tenant_id, actor_id, appointment_id, patient_id, encounter_id, status
     ):
-        if existing := await self.get_note_by_appointment(tenant_id, appointment_id):
+        existing = (
+            await self.get_note_by_appointment(tenant_id, appointment_id)
+            if appointment_id is not None
+            else await self.get_note_by_stay(tenant_id, encounter_id)
+        )
+        if existing:
             return existing, False
         pk = next(self._pk)
         note = SimpleNamespace(
@@ -1312,3 +1329,84 @@ async def test_note_reports_its_version_and_latest_conversation(
     await accept(client, nid)
     after = (await client.get(f"{BASE}/{nid}", headers=AUTH)).json()
     assert after["version_no"] == 1 and after["latest_transcript_id"] == tid
+
+
+# -- inpatient stays ----------------------------------------------------------------
+
+
+def a_stay(
+    fhir, *, status="in-progress", doctor="Practitioner/7", patient="Patient/p1"
+):
+    fhir.resources[("Encounter", "stay1")] = {
+        "resourceType": "Encounter",
+        "id": "stay1",
+        "status": status,
+        "class": {"code": "IMP"},
+        "subject": {"reference": patient},
+        "participant": [{"individual": {"reference": doctor}}],
+    }
+
+
+async def start_stay(client, **extra):
+    body = {"patient_id": "p1", "encounter_id": "stay1", **extra}
+    return await client.post(BASE, headers=AUTH, json=body)
+
+
+async def test_a_note_needs_an_appointment_or_a_stay(client, claims, repo):
+    response = await client.post(BASE, headers=AUTH, json={"patient_id": "p1"})
+    assert response.status_code == 422
+
+
+async def test_stay_note_has_no_appointment_and_is_found_by_the_stay(
+    client, claims, repo, fhir
+):
+    a_stay(fhir)
+    response = await start_stay(client)
+    assert response.status_code == 200, response.text
+    note = response.json()
+    assert note["appointment_id"] is None
+    assert note["encounter_id"] == "stay1"
+    again = (await start_stay(client)).json()
+    assert again["note_id"] == note["note_id"]
+    found = await client.get(f"{BASE}/by-stay/stay1", headers=AUTH)
+    assert found.json()["note_id"] == note["note_id"]
+
+
+@pytest.mark.parametrize(
+    "stay",
+    [
+        {"status": "finished"},
+        {"doctor": "Practitioner/99"},
+        {"patient": "Patient/other"},
+    ],
+)
+async def test_stay_note_is_refused_for_the_wrong_stay(
+    client, claims, repo, fhir, stay
+):
+    a_stay(fhir, **stay)
+    assert (await start_stay(client)).status_code == 422
+
+
+async def test_only_an_inpatient_encounter_can_hold_a_stay_note(
+    client, claims, repo, fhir
+):
+    a_stay(fhir)
+    fhir.resources[("Encounter", "stay1")]["class"] = {"code": "AMB"}
+    assert (await start_stay(client)).status_code == 422
+
+
+async def test_stay_note_accept_keeps_the_stay_open(client, claims, repo, fhir):
+    a_stay(fhir)
+    nid = (await start_stay(client)).json()["note_id"]
+    await fill(client, nid)
+    response = await accept(client, nid)
+    assert response.status_code == 200, response.text
+    # The stay goes on: no new Encounter, none finished, no appointment touched.
+    assert fhir.made("Encounter") == [fhir.resources[("Encounter", "stay1")]]
+    assert fhir.resources[("Encounter", "stay1")]["status"] == "in-progress"
+    assert fhir.calls.count(("patch", "Appointment")) == 0
+    composition = fhir.made("Composition")[0]
+    assert composition["encounter"] == {"reference": "Encounter/stay1"}
+    assert fhir.made("MedicationRequest")[0]["encounter"] == {
+        "reference": "Encounter/stay1"
+    }

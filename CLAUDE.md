@@ -84,6 +84,7 @@ A medication item carries its dosage as numbers (`MedicationRequestData`: `dose_
 `route`, `asNeededBoolean`), `dispenseRequest` (`quantity`, `expectedSupplyDuration`), `courseOfTherapyType`, `category`
 outpatient and `substitution.allowedBoolean` false. The validator refuses a non-numeric or non-positive number and an unknown unit.
 
+- **Inpatient stays:** a note may belong to an inpatient stay instead of an appointment: `POST /consultation-notes` with `encounter_id` (the stay's existing inpatient Encounter, class IMP, in progress, this doctor a participant, checked against FHIR) and NO `appointment_id`; found with `GET /consultation-notes/by-stay/{encounter_id}`; one note per stay (partial unique index on `(tenant_id, encounter_id)` where `appointment_id IS NULL`, migration `c4d8e2f61a35`). Accepting such a note writes the same Composition and entries, all pointing at the stay's Encounter, but does NOT finish the Encounter or fulfil an appointment (the stay ends at discharge); a later accept is an amendment with a reason, as for any note.
 - Tables: `consultation_notes` (one per appointment; owns the SOAP draft as JSON and
   `draft_version` for optimistic locking), `consultation_note_items` (one row per
   condition/observation/medication/order; `review_state` suggested | confirmed | rejected;

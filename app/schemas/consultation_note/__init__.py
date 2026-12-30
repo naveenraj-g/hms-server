@@ -236,12 +236,30 @@ ITEM_DATA: dict[NoteItemKind, type[ItemText]] = {
 
 
 class CreateNoteRequest(Strict):
-    appointment_id: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    appointment_id: (
+        Annotated[str, StringConstraints(min_length=1, max_length=64)] | None
+    ) = Field(
+        None,
+        description="The appointment of an outpatient visit. Leave out for an inpatient stay.",
+    )
     patient_id: Annotated[str, StringConstraints(min_length=1, max_length=64)]
-    encounter_id: Annotated[str, StringConstraints(max_length=64)] | None = None
+    encounter_id: Annotated[str, StringConstraints(max_length=64)] | None = Field(
+        None,
+        description=(
+            "Required, and the existing inpatient Encounter, when there is no appointment."
+        ),
+    )
     with_ai: bool = Field(
         False, description="True when an AI agent will send suggestions."
     )
+
+    @model_validator(mode="after")
+    def _one_kind(self):
+        if self.appointment_id is None and not self.encounter_id:
+            raise ValueError(
+                "Give the appointment of the visit, or the Encounter of the inpatient stay"
+            )
+        return self
 
 
 class SaveDraftRequest(Strict):
@@ -336,7 +354,9 @@ class ItemOut(BaseModel):
 
 class NoteOut(BaseModel):
     note_id: int
-    appointment_id: str
+    appointment_id: str | None = Field(
+        None, description="None for the note of an inpatient stay."
+    )
     patient_id: str
     encounter_id: str | None = None
     status: NoteStatus

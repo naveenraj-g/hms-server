@@ -10,6 +10,7 @@ from sqlalchemy import (
     Sequence,
     String,
     Text,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -46,7 +47,10 @@ note_transcript_seq = Sequence(
 
 
 class ConsultationNote(TenantAuditMixin, Base):
-    """One consultation note per appointment: the doctor's working draft.
+    """One consultation note per appointment, or per inpatient stay: the doctor's working draft.
+
+    An outpatient note has an `appointment_id`. A note for an inpatient stay has none:
+    its `encounter_id` is the stay's inpatient Encounter, which already exists.
 
     Nothing here is the medical record. The record is the FHIR Composition made by
     the accept step; this row holds the draft SOAP text and owns the items.
@@ -59,6 +63,15 @@ class ConsultationNote(TenantAuditMixin, Base):
             "tenant_id",
             "appointment_id",
             unique=True,
+        ),
+        # One note per inpatient stay (a note with no appointment).
+        Index(
+            "uq_consultation_notes_stay",
+            "tenant_id",
+            "encounter_id",
+            unique=True,
+            postgresql_where=text("appointment_id IS NULL"),
+            sqlite_where=text("appointment_id IS NULL"),
         ),
         Index("ix_consultation_notes_patient", "tenant_id", "patient_id"),
     )
@@ -73,7 +86,7 @@ class ConsultationNote(TenantAuditMixin, Base):
         nullable=False,
     )
     # FHIR ids, as text.
-    appointment_id = Column(String, nullable=False)
+    appointment_id = Column(String, nullable=True)
     patient_id = Column(String, nullable=False)
     encounter_id = Column(String, nullable=True)
     # The doctor (IAM user id) who works on this note; nobody else can read it.
