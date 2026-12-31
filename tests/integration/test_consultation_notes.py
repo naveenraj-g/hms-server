@@ -1410,3 +1410,181 @@ async def test_stay_note_accept_keeps_the_stay_open(client, claims, repo, fhir):
     assert fhir.made("MedicationRequest")[0]["encounter"] == {
         "reference": "Encounter/stay1"
     }
+
+
+async def add_medicine(client, nid, data, *, key=None):
+    body = {"kind": "medication_request", "data": data}
+    if key:
+        body["key"] = key
+    response = await client.post(f"{BASE}/{nid}/items", headers=AUTH, json=body)
+    assert response.status_code == 200, response.text
+    return response.json()["key"]
+
+
+def medicine_named(fhir, name):
+    return next(
+        r
+        for r in fhir.made("MedicationRequest")
+        if r["medicationCodeableConcept"]["text"] == name
+    )
+
+
+async def test_stay_medicine_goes_on_until_stopped_or_until_its_end(
+    client, claims, repo, fhir
+):
+    a_stay(fhir)
+    nid = (await start_stay(client)).json()["note_id"]
+    start_at = "2026-12-30T10:00:00+05:30"
+    await add_medicine(
+        client,
+        nid,
+        {
+            "display": "Ceftriaxone",
+            "frequency_count": "2",
+            "period_unit": "d",
+            "start": start_at,
+        },
+    )
+    await add_medicine(
+        client,
+        nid,
+        {
+            "display": "Pantoprazole",
+            "frequency_count": "1",
+            "period_unit": "d",
+            "duration_value": "5",
+            "duration_unit": "d",
+            "start": start_at,
+        },
+    )
+    assert (await accept(client, nid)).status_code == 200
+    open_ended = medicine_named(fhir, "Ceftriaxone")
+    assert open_ended["category"][0]["coding"][0]["code"] == "inpatient"
+    repeat = open_ended["dosageInstruction"][0]["timing"]["repeat"]
+    assert repeat["boundsPeriod"] == {"start": start_at}
+    assert "boundsDuration" not in repeat
+    five_days = medicine_named(fhir, "Pantoprazole")
+    bounds = five_days["dosageInstruction"][0]["timing"]["repeat"]["boundsPeriod"]
+    assert bounds == {"start": start_at, "end": "2027-01-04T10:00:00+05:30"}
+
+
+async def test_stopping_a_stay_medicine_keeps_it_with_the_reason(
+    client, claims, repo, fhir
+):
+    a_stay(fhir)
+    nid = (await start_stay(client)).json()["note_id"]
+    key = await add_medicine(
+        client, nid, {"display": "Ceftriaxone", "start": "2026-12-30T10:00:00+05:30"}
+    )
+    assert (await accept(client, nid)).status_code == 200
+    stopped = {
+        "display": "Ceftriaxone",
+        "start": "2026-12-30T10:00:00+05:30",
+        "status": "stopped",
+        "stop_reason": "Culture negative",
+        "stopped_at": "2026-12-31T09:00:00+05:30",
+    }
+    updated = await client.patch(
+        f"{BASE}/{nid}/items/{key}", headers=AUTH, json={"data": stopped}
+    )
+    assert updated.status_code == 200, updated.text
+    assert (await accept(client, nid, change_reason="Stopped")).status_code == 200
+    resource = medicine_named(fhir, "Ceftriaxone")
+    assert resource["status"] == "stopped"
+    assert resource["statusReason"] == {"text": "Culture negative"}
+    assert resource["note"][-1]["text"] == "Stopped: Culture negative"
+    assert resource["note"][-1]["time"] == "2026-12-31T09:00:00+05:30"
+
+
+async def test_a_stop_needs_a_reason(client, claims, repo, fhir):
+    a_stay(fhir)
+    nid = (await start_stay(client)).json()["note_id"]
+    response = await client.post(
+        f"{BASE}/{nid}/items",
+        headers=AUTH,
+        json={
+            "kind": "medication_request",
+            "data": {"display": "X", "status": "stopped"},
+        },
+    )
+    assert response.status_code == 422 or response.status_code == 400, response.text
+
+
+async def test_a_replacing_medicine_points_at_the_one_it_replaces(
+    client, claims, repo, fhir
+):
+    a_stay(fhir)
+    nid = (await start_stay(client)).json()["note_id"]
+    old_key = await add_medicine(client, nid, {"display": "Ceftriaxone"})
+    assert (await accept(client, nid)).status_code == 200
+    old_id = next(
+        i
+        for (k, i), r in fhir.resources.items()
+        if k == "MedicationRequest"
+        and r["medicationCodeableConcept"]["text"] == "Ceftriaxone"
+    )
+    await add_medicine(client, nid, {"display": "Meropenem", "replaces": old_key})
+    await client.patch(
+        f"{BASE}/{nid}/items/{old_key}",
+        headers=AUTH,
+        json={
+            "data": {
+                "display": "Ceftriaxone",
+                "status": "stopped",
+                "stop_reason": "Replaced by Meropenem",
+            }
+        },
+    )
+    assert (
+        await accept(client, nid, change_reason="Changed antibiotic")
+    ).status_code == 200
+    new = medicine_named(fhir, "Meropenem")
+    assert new["priorPrescription"] == {"reference": f"MedicationRequest/{old_id}"}
+    assert medicine_named(fhir, "Ceftriaxone")["status"] == "stopped"
+
+
+async def test_an_outpatient_medicine_keeps_its_old_shape(client, claims, repo, fhir):
+    nid = (await start(client))["note_id"]
+    await add_medicine(
+        client,
+        nid,
+        {
+            "display": "Pantoprazole",
+            "frequency_count": "1",
+            "period_unit": "d",
+            "duration_value": "5",
+            "duration_unit": "d",
+        },
+    )
+    assert (await accept(client, nid)).status_code == 200
+    resource = medicine_named(fhir, "Pantoprazole")
+    assert resource["category"][0]["coding"][0]["code"] == "outpatient"
+    repeat = resource["dosageInstruction"][0]["timing"]["repeat"]
+    assert "boundsPeriod" not in repeat
+    assert repeat["boundsDuration"]["value"] == 5
+
+
+@pytest.mark.asyncio
+async def test_a_total_counted_in_tablets_is_written_in_tablets(
+    client, claims, repo, fhir
+):
+    nid = (await start(client))["note_id"]
+    await add_medicine(
+        client,
+        nid,
+        {
+            "display": "Pantoprazole 40 mg tablet",
+            "dose_value": "40",
+            "dose_unit": "mg",
+            "quantity": "5",
+            "quantity_unit": "tablet",
+        },
+    )
+    assert (await accept(client, nid)).status_code == 200
+    resource = medicine_named(fhir, "Pantoprazole 40 mg tablet")
+    assert (
+        resource["dosageInstruction"][0]["doseAndRate"][0]["doseQuantity"]["unit"]
+        == "mg"
+    )
+    assert resource["dispenseRequest"]["quantity"]["value"] == 5
+    assert resource["dispenseRequest"]["quantity"]["unit"] == "tablet"

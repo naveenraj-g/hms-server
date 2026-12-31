@@ -153,15 +153,26 @@ class MedicationRequestData(ItemText):
     when: Short | None = None
     route_code: Short | None = None
     quantity: Short | None = None
+    # What the total is counted in (tablets when the dose was written in mg of a tablet); else the dose's unit.
+    quantity_unit: Short | None = None
     course_of_therapy: Short | None = None
     status: Short | None = None
     intent: Short | None = None
     priority: Short | None = None
     reason: Short | None = None
     patient_instruction: Long | None = None
+    # An inpatient order goes on until the doctor stops it (or until its end, when `duration_*` is given).
+    # `start` is when it began (ISO 8601); a stop gives the reason and the moment; `replaces` is the key of the
+    # note item this order takes the place of (the old one is stopped in the same save).
+    start: Short | None = None
+    stop_reason: Short | None = None
+    stopped_at: Short | None = None
+    replaces: Short | None = None
 
     @model_validator(mode="after")
     def _dosage_is_well_formed(self):
+        if self.status == "stopped" and not self.stop_reason:
+            raise ValueError("stop_reason is needed when the order is stopped")
         for name in (
             "dose_value",
             "frequency_count",

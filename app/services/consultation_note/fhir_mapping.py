@@ -4,8 +4,10 @@ Pure functions, no I/O. Everything is plain text (`code.text`) for now: when val
 sets arrive, a `coding` is added next to the text here and nowhere else.
 """
 
+import calendar
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from html import escape
 
 from app.models.consultation_note import NoteItemKind
@@ -17,7 +19,7 @@ _HL7 = "http://terminology.hl7.org/CodeSystem"
 _CLINICAL = {"active", "recurrence", "relapse", "inactive", "remission", "resolved"}
 _VERIFICATION = {"unconfirmed", "provisional", "differential", "confirmed", "refuted"}
 _OBS_STATUS = {"registered", "preliminary", "final", "amended", "corrected"}
-_MED_STATUS = {"active", "on-hold", "completed", "draft"}
+_MED_STATUS = {"active", "on-hold", "completed", "draft", "stopped"}
 _SR_STATUS = {"draft", "active", "on-hold", "completed"}
 _INTENT = {
     "proposal",
@@ -55,6 +57,9 @@ class Context:
     practitioner_id: str
     encounter_id: str
     now: str  # ISO 8601 with offset
+    inpatient: bool = (
+        False  # the note belongs to an inpatient stay, so orders go on until stopped
+    )
 
 
 def ref(resource_type: str, resource_id: str) -> dict:
@@ -272,8 +277,39 @@ def _duration(value: float, unit: str) -> dict:
     }
 
 
-def _timing(data: dict) -> dict | None:
-    """How often and for how long, as FHIR Timing.repeat: `frequency` times per `period` `periodUnit`, for `boundsDuration`."""
+def _add_months(moment: datetime, months: int) -> datetime:
+    index = moment.month - 1 + months
+    year, month = moment.year + index // 12, index % 12 + 1
+    day = min(moment.day, calendar.monthrange(year, month)[1])
+    return moment.replace(year=year, month=month, day=day)
+
+
+def _end_of(start: str, value: float, unit: str) -> str | None:
+    """When an order that began at `start` and runs `value` `unit`s ends (ISO 8601)."""
+    try:
+        began = datetime.fromisoformat(start)
+    except ValueError:
+        return None
+    if unit == "mo":
+        end = _add_months(began, int(value))
+    else:
+        end = began + timedelta(days=value * (7 if unit == "wk" else 1))
+    return end.isoformat(timespec="seconds")
+
+
+def _bounds_period(data: dict, ctx: "Context") -> dict:
+    """An inpatient order's life: it starts when it was written and ends only when the doctor says (`duration`) or stops it."""
+    start = data.get("start") or ctx.now
+    period: dict = {"start": start}
+    length, unit = _number(data.get("duration_value")), data.get("duration_unit")
+    if length and unit in _DURATION_WORD and (end := _end_of(start, length, unit)):
+        period["end"] = end
+    return period
+
+
+def _timing(data: dict, ctx: "Context | None" = None) -> dict | None:
+    """How often and for how long, as FHIR Timing.repeat: `frequency` times per `period` `periodUnit`, for `boundsDuration`
+    (an inpatient order has `boundsPeriod` instead: its start, and its end when there is one)."""
     count = _number(data.get("frequency_count"))
     unit = data.get("period_unit")
     length, length_unit = _number(data.get("duration_value")), data.get("duration_unit")
@@ -286,7 +322,9 @@ def _timing(data: dict) -> dict | None:
                 "periodUnit": unit,
             }
         )
-    if length and length_unit in _DURATION_WORD:
+    if ctx is not None and ctx.inpatient:
+        repeat["boundsPeriod"] = _bounds_period(data, ctx)
+    elif length and length_unit in _DURATION_WORD:
         repeat["boundsDuration"] = _duration(length, length_unit)
     if when := _when(data):
         repeat["when"] = when
@@ -328,7 +366,7 @@ def _dispense_request(data: dict) -> dict | None:
     length, length_unit = _number(data.get("duration_value")), data.get("duration_unit")
     request: dict = {}
     if quantity:
-        unit = data.get("dose_unit")
+        unit = data.get("quantity_unit") or data.get("dose_unit")
         amount: dict = {"value": quantity}
         if unit:
             amount["unit"] = unit
@@ -340,11 +378,27 @@ def _dispense_request(data: dict) -> dict | None:
     return request or None
 
 
+def _medication_notes(data: dict, ctx: "Context") -> list[dict] | None:
+    """The doctor's note, and (for a stopped order) a line saying who stopped it, when and why."""
+    notes = _notes(data) or []
+    if data.get("status") == "stopped":
+        notes.append(
+            _compact(
+                {
+                    "authorReference": ref("Practitioner", ctx.practitioner_id),
+                    "time": data.get("stopped_at") or ctx.now,
+                    "text": f"Stopped: {data.get('stop_reason', '')}".strip(),
+                }
+            )
+        )
+    return notes or None
+
+
 def medication_request(key: str, data: dict, ctx: Context) -> dict:
     dosage = _compact(
         {
             "text": dosage_text(data),
-            "timing": _timing(data),
+            "timing": _timing(data, ctx),
             "asNeededBoolean": True if data.get("as_needed") == "true" else None,
             "route": _route(data),
             "doseAndRate": _dose_and_rate(data),
@@ -359,20 +413,29 @@ def medication_request(key: str, data: dict, ctx: Context) -> dict:
             "status": _code(data.get("status"), _MED_STATUS, "active"),
             "intent": _code(data.get("intent"), _INTENT, "order"),
             # This is the outpatient consultation: the prescription is for the clinic's pharmacy, taken at home.
-            "category": [_concept(_CATEGORY_SYSTEM, "outpatient")],
+            "category": [
+                _concept(
+                    _CATEGORY_SYSTEM, "inpatient" if ctx.inpatient else "outpatient"
+                )
+            ],
             "priority": _code(data.get("priority"), _PRIORITY, None),
             "medicationCodeableConcept": _med_code(data),
             "subject": ref("Patient", ctx.patient_id),
             "encounter": ref("Encounter", ctx.encounter_id),
             "authoredOn": ctx.now,
             "requester": ref("Practitioner", ctx.practitioner_id),
+            "statusReason": (
+                {"text": data["stop_reason"]}
+                if data.get("status") == "stopped" and data.get("stop_reason")
+                else None
+            ),
             "reasonCode": [{"text": data["reason"]}] if data.get("reason") else None,
             "courseOfTherapyType": _concept(_COURSE_SYSTEM, course) if course else None,
             "dosageInstruction": [dosage] if dosage else None,
             "dispenseRequest": _dispense_request(data),
             # The pharmacy gives what was prescribed; a different brand needs a new prescription.
             "substitution": {"allowedBoolean": False},
-            "note": _notes(data),
+            "note": _medication_notes(data, ctx),
         }
     )
 

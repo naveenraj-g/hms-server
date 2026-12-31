@@ -439,13 +439,20 @@ class ConsultationNoteService:
         now = datetime.now(UTC).isoformat(timespec="seconds")
         practitioner_id = await self._practitioner_id(actor)
         encounter_id = await self._ensure_encounter(actor, note, practitioner_id, now)
-        ctx = fm.Context(note.patient_id, practitioner_id, encounter_id, now)
+        ctx = fm.Context(
+            note.patient_id,
+            practitioner_id,
+            encounter_id,
+            now,
+            inpatient=note.appointment_id is None,
+        )
+        fhir_of = {i.key: i.fhir_resource_id for i in items if i.fhir_resource_id}
 
         # The records do not depend on each other, and each write is slow (the FHIR
         # server validates it), so they go together. Each has its own identifier, so a
         # retry after a failure finds what was already written.
         results = await _together(
-            [self._write_item(actor, item, ctx) for item in confirmed]
+            [self._write_item(actor, item, ctx, fhir_of) for item in confirmed]
             + [self._withdraw_item(actor, item) for item in withdrawn]
         )
         entries = [
@@ -636,11 +643,19 @@ class ConsultationNoteService:
         await self.repository.close_item(actor.org_id, item.id)
 
     async def _write_item(
-        self, actor: AuthUser, item: NoteItem, ctx: fm.Context
+        self,
+        actor: AuthUser,
+        item: NoteItem,
+        ctx: fm.Context,
+        fhir_of: dict[str, str] | None = None,
     ) -> str:
         """Creates the item's FHIR resource, or updates it when it already exists
         (from an earlier version, or from an attempt that stopped half way)."""
         resource = fm.entry_resource(item.kind, item.key, item.data, ctx)
+        # An order that takes the place of another points at it (the old one is stopped in the same save).
+        prior = (fhir_of or {}).get(item.data.get("replaces", ""))
+        if item.kind is NoteItemKind.medication_request and prior:
+            resource["priorPrescription"] = fm.ref("MedicationRequest", prior)
         resource_type = fm.RESOURCE_OF[item.kind]
         fhir_id = item.fhir_resource_id
         if not fhir_id:
