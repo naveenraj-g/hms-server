@@ -458,7 +458,7 @@ class ConsultationNoteRepository:
         note_pk: int,
         version_no: int,
         content: dict[str, Any],
-        composition_id: str,
+        composition_id: str | None,
         replaces_composition_id: str | None,
         accepted_at: datetime,
         change_reason: str | None,

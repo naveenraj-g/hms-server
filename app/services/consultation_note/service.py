@@ -420,7 +420,13 @@ class ConsultationNoteService:
                 f"Nothing changed since version {note.current_version_no}"
             )
         version_no = note.current_version_no + 1
-        if version_no > 1 and not (request.change_reason or "").strip():
+        # An outpatient note that is saved again is an amendment and needs a reason. A stay goes on
+        # for days, and each save only adds or stops an order: no reason is asked.
+        if (
+            note.appointment_id is not None
+            and version_no > 1
+            and not (request.change_reason or "").strip()
+        ):
             raise BusinessRuleViolationError("Say why the note is being amended")
 
         items = await self.repository.list_items(actor.org_id, note.id)
@@ -460,18 +466,24 @@ class ConsultationNoteService:
             for item, fhir_id in zip(confirmed, results, strict=False)
         ]
 
-        composition_id = await self._write_composition(
-            actor,
-            fm.composition(
-                soap=soap.model_dump(),
-                entries=entries,
-                ctx=ctx,
-                note_id=note.note_id,
-                version_no=version_no,
-                replaces_id=note.accepted_composition_id,
-            ),
-            note.note_id,
-            version_no,
+        # A stay has no SOAP note (its record is the orders and findings, each its own resource that
+        # points at the stay's Encounter), so it gets no Composition. An outpatient visit does.
+        composition_id = (
+            None
+            if note.appointment_id is None
+            else await self._write_composition(
+                actor,
+                fm.composition(
+                    soap=soap.model_dump(),
+                    entries=entries,
+                    ctx=ctx,
+                    note_id=note.note_id,
+                    version_no=version_no,
+                    replaces_id=note.accepted_composition_id,
+                ),
+                note.note_id,
+                version_no,
+            )
         )
         if note.appointment_id is not None:
             # An outpatient visit ends with its note. An inpatient stay goes on: its

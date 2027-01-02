@@ -406,7 +406,7 @@ class TranscriptOut(BaseModel):
 
 class VersionSummary(BaseModel):
     version_no: int
-    composition_id: str
+    composition_id: str | None = None
     replaces_composition_id: str | None = None
     accepted_by: str
     accepted_at: datetime

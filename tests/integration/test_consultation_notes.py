@@ -1405,11 +1405,24 @@ async def test_stay_note_accept_keeps_the_stay_open(client, claims, repo, fhir):
     assert fhir.made("Encounter") == [fhir.resources[("Encounter", "stay1")]]
     assert fhir.resources[("Encounter", "stay1")]["status"] == "in-progress"
     assert fhir.calls.count(("patch", "Appointment")) == 0
-    composition = fhir.made("Composition")[0]
-    assert composition["encounter"] == {"reference": "Encounter/stay1"}
+    # A stay has no SOAP note: its entries are written, but no Composition.
+    assert fhir.made("Composition") == []
+    assert response.json()["composition_id"] is None
     assert fhir.made("MedicationRequest")[0]["encounter"] == {
         "reference": "Encounter/stay1"
     }
+
+
+async def test_stay_note_saved_again_needs_no_reason(client, claims, repo, fhir):
+    a_stay(fhir)
+    nid = (await start_stay(client)).json()["note_id"]
+    await fill(client, nid)
+    assert (await accept(client, nid)).status_code == 200
+    await add_medicine(client, nid, {"display": "Paracetamol 500 mg tablet"})
+    again = await accept(client, nid)
+    assert again.status_code == 200, again.text
+    assert again.json()["version_no"] == 2
+    assert fhir.made("Composition") == []
 
 
 async def add_medicine(client, nid, data, *, key=None):

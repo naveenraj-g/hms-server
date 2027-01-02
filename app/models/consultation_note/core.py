@@ -212,7 +212,8 @@ class NoteVersion(TenantAuditMixin, Base):
     version_no = Column(Integer, nullable=False)
     # {soap, items: [{key, kind, data, fhir_resource_id}]} as accepted.
     content = Column(Json, nullable=False)
-    composition_id = Column(String, nullable=False)
+    # Null for the note of an inpatient stay: it has no SOAP note, so no Composition is written.
+    composition_id = Column(String, nullable=True)
     replaces_composition_id = Column(String, nullable=True)
     accepted_by = Column(String, nullable=False)
     accepted_at = Column(DateTime(timezone=True), nullable=False)
